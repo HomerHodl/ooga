@@ -1,15 +1,15 @@
 (() => {
   "use strict";
   const BL = window.BL;
-  const { geometry, pushVert, face, box, tube, merge, forward, moved, turnedX, turnedY, cached, makeVox } = BL.models;
+  const { geometry, pushVert, face, box, tube, merge, forward, moved, turnedX, turnedY, cached } = BL.models;
   const { createNode, addChild, removeChild } = BL.scene;
   const { hexToRgb } = BL.math;
-  const spin = ({ profile, segments, color, emissive = 0 }) => {
+  const spin = ({ profile, segments, color, emissive = 0, sx = 1, sz = 1 }) => {
     const geo = geometry(), rgb = hexToRgb(color);
     const rings = profile.map(([r, y]) => {
       if (r === 0) return pushVert(geo, 0, y, 0);
       const ring = [];
-      for (let s = 0; s < segments; s++) ring.push(pushVert(geo, Math.cos(s / segments * Math.PI * 2) * r, y, Math.sin(s / segments * Math.PI * 2) * r));
+      for (let s = 0; s < segments; s++) ring.push(pushVert(geo, Math.cos(s / segments * Math.PI * 2) * r * sx, y, Math.sin(s / segments * Math.PI * 2) * r * sz));
       return ring;
     });
     for (let p = 0; p < rings.length - 1; p++) {
@@ -22,6 +22,16 @@
       }
     }
     return geo;
+  };
+  const ell = (rx, ry, rz, color, [x, y, z], tilt = 0, lat = 8, segments = 16) => {
+    const profile = [];
+    for (let i = 0; i <= lat; i++) {
+      const a = Math.PI * (1 - i / lat);
+      profile.push([i === 0 || i === lat ? 0 : Math.sin(a), Math.cos(a) * ry]);
+    }
+    const geo = spin({ profile, segments, color, sx: rx, sz: rz });
+    if (tilt) turnedX(geo, tilt);
+    return moved(geo, x, y, z);
   };
   const stickCache = new Map();
   const stickGeometry = (h, color) => {
@@ -81,52 +91,75 @@
     }
     return geo;
   };
+  const arc = (cx, cy, rx, ry, a0, a1, n = 14) => {
+    const pts = [];
+    for (let i = 0; i <= n; i++) { const a = (a0 + (a1 - a0) * i / n) * Math.PI / 180; pts.push([cx + rx * Math.cos(a), cy + ry * Math.sin(a)]); }
+    return pts;
+  };
   const TATTOO = {
-    text: "secp256k1", ink: "#1f2a44", top: -0.62, bottom: -4.62, tall: 1.25, lift: 0.03, wide: 5,
-    side: [[1.25, 0.95], [0.8, 1.3], [-0.72, 1.4], [-1.68, 1.55], [-3.48, 1.45], [-4.8, 1.3]],
+    text: "secp256k1", ink: "#1f2a44", lift: 0.07, size: 0.3, pen: 0.095, slant: 0.2, gap: 0.22, at: -2.75,
     glyphs: {
-      s: "...../...../.####/#..../.###./....#/####./...../.....",
-      e: "...../...../.###./#...#/#####/#..../.###./...../.....",
-      c: "...../...../.####/#..../#..../#..../.####/...../.....",
-      p: "...../...../####./#...#/#...#/####./#..../#..../#....",
-      2: ".###./#...#/....#/...#./..#../.#.../#####/...../.....",
-      5: "#####/#..../####./....#/....#/#...#/.###./...../.....",
-      6: "..##./.#.../#..../####./#...#/#...#/.###./...../.....",
-      k: "#..../#..../#..#./#.#../##.../#.#../#..#./...../.....",
-      1: "..#../.##../..#../..#../..#../..#../.###./...../....."
+      s: [1, [...arc(0.5, 0.75, 0.38, 0.25, 15, 270), ...arc(0.5, 0.25, 0.4, 0.25, 90, -165)]],
+      e: [1, [[0.1, 0.5], [0.92, 0.5], ...arc(0.5, 0.5, 0.42, 0.5, 0, 320)]],
+      c: [1, arc(0.52, 0.5, 0.42, 0.5, 45, 315)],
+      p: [1, [[0.1, 1], [0.1, -0.45]], arc(0.52, 0.5, 0.42, 0.5, 0, 360, 20)],
+      2: [1, [...arc(0.5, 1.02, 0.4, 0.38, 160, -30), [0.08, 0], [0.95, 0]]],
+      5: [1, [[0.9, 1.4], [0.18, 1.4], [0.12, 0.82], ...arc(0.5, 0.45, 0.42, 0.45, 125, -150)]],
+      6: [1, arc(0.62, 0.72, 0.5, 0.68, 75, 195), arc(0.5, 0.42, 0.42, 0.42, 0, 360, 20)],
+      k: [0.95, [[0.1, 1.4], [0.1, 0]], [[0.85, 1], [0.12, 0.38]], [[0.38, 0.6], [0.92, 0]]],
+      1: [0.75, [[0.1, 1.12], [0.42, 1.4], [0.42, 0]]]
     }
   };
-  const sideAt = (y) => {
-    const s = TATTOO.side;
-    for (let i = 1; i < s.length; i++) if (y >= s[i][0]) return s[i - 1][1] + (s[i][1] - s[i - 1][1]) * (s[i - 1][0] - y) / (s[i - 1][0] - s[i][0]);
-    return s[s.length - 1][1];
-  };
-  const tattooCache = new Map();
-  const tattooGeometry = (u) => {
-    let geo = tattooCache.get(u);
-    if (!geo) {
-      geo = geometry();
-      const { text, top, bottom, tall, lift, glyphs, wide, side } = TATTOO, step = wide + 1, p = (top - bottom) / (text.length * step - 1), q = tall * p;
-      const cuts = side.map(([y]) => y).reverse();
-      const quad = (y0, y1, z0, z1) => {
-        const x0 = sideAt(y0) + lift, x1 = sideAt(y1) + lift;
-        BL.heroBody.poly(geo, [[x0 * u, y0 * u, z0 * u], [x1 * u, y1 * u, z0 * u], [x1 * u, y1 * u, z1 * u], [x0 * u, y0 * u, z1 * u]], TATTOO.ink, [1, 0, 0]);
-      };
-      for (let g = 0; g < text.length; g++) glyphs[text[g]].split("/").forEach((row, r, rows) => {
-        for (let c = 0; c < wide; c++) {
-          if (row[c] !== "#" || row[c - 1] === "#") continue;
-          let e = c;
-          while (row[e + 1] === "#") e++;
-          let y0 = bottom + (g * step + c) * p;
-          const y1 = bottom + (g * step + e + 1) * p, z0 = (rows.length / 2 - r) * q, z1 = z0 - q;
-          for (const y of cuts) if (y > y0 && y < y1) {
-            quad(y0, y, z0, z1);
-            y0 = y;
-          }
-          quad(y0, y1, z0, z1);
+  const tattoo = (arm, u) => {
+    const v = arm.verts, geo = geometry(), { text, lift, glyphs, size, pen, slant, gap, at: y0 } = TATTOO, tris = [];
+    for (const f of arm.faces) for (let j = 1; j + 1 < f.i.length; j++) tris.push(f.i[0] * 3, f.i[j] * 3, f.i[j + 1] * 3);
+    const middle = (y) => {
+      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      for (let i = 0; i < v.length; i += 3) if (Math.abs(v[i + 1] - y * u) < 0.7 * u) {
+        x0 = Math.min(x0, v[i]); x1 = Math.max(x1, v[i]); z0 = Math.min(z0, v[i + 2]); z1 = Math.max(z1, v[i + 2]);
+      }
+      return [(x0 + x1) / 2, (z0 + z1) / 2];
+    };
+    const hi = middle(y0 + 1.2), lo = middle(y0 - 1.2);
+    const axis = (y) => {
+      const t = (y - y0 + 1.2) / 2.4;
+      return [lo[0] + (hi[0] - lo[0]) * t, y * u, lo[1] + (hi[1] - lo[1]) * t];
+    };
+    const reach = (o, a) => {
+      const dx = Math.cos(a), dz = Math.sin(a);
+      let far = 0;
+      for (let n = 0; n < tris.length; n += 3) {
+        const p = tris[n], q = tris[n + 1], s = tris[n + 2];
+        const e1 = [v[q] - v[p], v[q + 1] - v[p + 1], v[q + 2] - v[p + 2]], e2 = [v[s] - v[p], v[s + 1] - v[p + 1], v[s + 2] - v[p + 2]];
+        const h = [-dz * e2[1], dz * e2[0] - dx * e2[2], dx * e2[1]], det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+        if (Math.abs(det) < 1e-12) continue;
+        const w = [o[0] - v[p], o[1] - v[p + 1], o[2] - v[p + 2]], b1 = (w[0] * h[0] + w[1] * h[1] + w[2] * h[2]) / det;
+        if (b1 < 0 || b1 > 1) continue;
+        const k = [w[1] * e1[2] - w[2] * e1[1], w[2] * e1[0] - w[0] * e1[2], w[0] * e1[1] - w[1] * e1[0]], b2 = (dx * k[0] + dz * k[2]) / det;
+        if (b2 < 0 || b1 + b2 > 1) continue;
+        far = Math.max(far, (e2[0] * k[0] + e2[1] * k[1] + e2[2] * k[2]) / det);
+      }
+      return far;
+    };
+    const at = (a, y) => { const o = axis(y), r = reach(o, a) + lift * u; return [o[0] + Math.cos(a) * r, y * u, o[2] + Math.sin(a) * r]; };
+    let width = -gap;
+    for (const ch of text) width += glyphs[ch][0] + gap;
+    const radius = reach(axis(y0), 0) / u, place = ([gx, gy]) => at((width / 2 - gx) * size / radius, y0 + (gy - 0.5) * size);
+    let left = 0;
+    for (const ch of text) {
+      const [advance, ...strokes] = glyphs[ch];
+      for (const stroke of strokes) {
+        const pts = stroke.map(([x, y]) => [left + x + slant * (y - 0.5), y]), edges = pts.map((p, i) => {
+          const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)], len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+          const nx = -(b[1] - a[1]) / len * pen, ny = (b[0] - a[0]) / len * pen;
+          return [place([p[0] + nx, p[1] + ny]), place([p[0] - nx, p[1] - ny])];
+        });
+        for (let i = 0; i + 1 < pts.length; i++) {
+          const mid = (width / 2 - (pts[i][0] + pts[i + 1][0]) / 2) * size / radius;
+          BL.heroBody.poly(geo, [edges[i][0], edges[i + 1][0], edges[i + 1][1], edges[i][1]], TATTOO.ink, [Math.cos(mid), 0, Math.sin(mid)]);
         }
-      });
-      tattooCache.set(u, geo);
+      }
+      left += advance + gap;
     }
     return geo;
   };
@@ -197,142 +230,203 @@
     }
     return merge(...pieces);
   });
-  const hairGeometry = cached(() => {
-    const pieces = [], M = [[-0.075, 0.15], [-0.095, 0.265], [-0.135, 0.185], [-0.175, 0.265], [-0.195, 0.15]];
-    for (const s of [-1, 1]) for (let i = 0; i < M.length - 1; i++) {
-      const [z0, y0] = M[i], [z1, y1] = M[i + 1];
-      pieces.push(tube({ rings: 1, segments: 3, path: (t) => ({ x: s * 0.226, y: y0 + (y1 - y0) * t, z: z0 + (z1 - z0) * t }), radius: () => 0.008, colorFn: () => "#3a2614" }));
-    }
-    return merge(...pieces);
-  });
-  const jewelsCache = new Map();
-  const jewelsGeometry = (h, belly) => {
-    const key = `${h}/${belly}`;
-    let jewels = jewelsCache.get(key);
-    if (!jewels) {
-      const beads = [], stones = [], r = 0.027 * h, step = 2.25 * r, W = 0.21 * h * belly, gold = "#ffe066";
-      const front = (y) => (y - r < 0.1875 * h ? 0.1875 : 0.125) * h * belly + 0.8 * r;
-      const strand = (low, high, gems) => {
-        let walked = 0, k = 0, x0 = 0, y0 = low;
-        for (let i = 1; i <= 40; i++) {
-          const x1 = W * i / 40, y1 = low + (high - low) * (i / 40) ** 2, len = Math.hypot(x1 - x0, y1 - y0);
-          for (; k * step <= walked + len; k++) {
-            const f = (k * step - walked) / len, x = x0 + (x1 - x0) * f, y = y0 + (y1 - y0) * f, gem = gems[k];
-            for (const s of k ? [-1, 1] : [1]) {
-              if (gem) stones.push(moved(hexStone(gem[1] * h, gem[0]), s * x, y, front(y) - 0.4 * r));
-              else beads.push(moved(bead(r, gold), s * x, y, front(y)));
-            }
-          }
-          walked += len;
-          x0 = x1;
-          y0 = y1;
-        }
-      };
-      strand(0.27 * h, 0.48 * h, { 2: ["#2f62d6", 0.03], 4: ["#2e9a5a", 0.024] });
-      strand(0.215 * h, 0.45 * h, { 3: ["#e0559a", 0.028] });
-      stones.push(moved(hexStone(0.05 * h, "#6a3fc0"), 0, 0.146 * h, front(0.096 * h) - 0.4 * r));
-      for (let x = -0.11 * h * belly; x <= 0.11 * h * belly + 1e-6; x += step) beads.push(moved(bead(r, gold), x, 0.475 * h, -front(0.475 * h)));
-      const shoulderBeads = [];
-      for (let i = 0; i < 4; i++) {
-        const a = (i + 0.5) / 4 * 2 * Math.PI;
-        shoulderBeads.push(moved(bead(0.025 * h, gold), Math.cos(a) * 0.085 * h, 0.014 * h, Math.sin(a) * 0.085 * h));
+  const CROWN_FIT = { scale: 0.76, foot: 7.45 };
+  const SKIN = "#f2b630", HAIR = "#3a2614";
+  const FACE = { muzzle: "#a8731d", lip: "#8f6116", mouth: "#2a0806", tongue: "#d4505c", teeth: "#fff8ec", eye: "#fff6c8", lash: "#8a5a12" };
+  const SKULL = [[0, 1.2], [2.2, 1.35], [2.8, 2.0], [2.95, 2.9], [2.98, 6.4], [2.9, 7.2], [2.6, 7.85], [2.0, 8.3], [1.15, 8.55], [0, 8.62]];
+  const NECK = [[0, -2.2], [2.0, -2.2], [2.15, -0.8], [2.3, 0.6], [2.5, 1.6], [0, 1.9]];
+  const EYE = { r: 1.68, x: 1.42, y: 5.3, z: 1.6 };
+  const HAIR_M = [[-0.7, 3.5], [-1.1, 5.4], [-1.55, 4.1], [-2.0, 5.4], [-2.35, 3.5]];
+  const headCache = new Map();
+  const headGeometry = (u, shut) => {
+    const key = `${u}/${shut}`;
+    let geo = headCache.get(key);
+    if (!geo) {
+      const pieces = [spin({ profile: SKULL, segments: 24, color: SKIN, sx: 1, sz: 0.9 }), moved(spin({ profile: NECK, segments: 18, color: SKIN, sz: 0.9 }), 0, 0, -0.35)];
+      pieces.push(ell(2.75, 1.55, 2.0, FACE.muzzle, [0, 2.45, 1.75], 0, 10, 20));
+      if (shut) {
+        pieces.push(ell(2.45, 1.0, 1.75, FACE.muzzle, [0, 0.55, 1.6], 0.22, 8, 20));
+        pieces.push(ell(2.0, 1.2, 0.7, FACE.mouth, [0, 1.45, 3.1], 0.12, 8, 18));
+        pieces.push(ell(1.75, 0.26, 0.45, FACE.teeth, [0, 2.2, 3.35], -0.1, 4, 16));
+        pieces.push(ell(1.25, 0.4, 0.55, FACE.tongue, [0, 0.85, 3.1], 0.2, 5, 14));
+        pieces.push(ell(2.2, 0.22, 0.5, FACE.lip, [0, 0.45, 3.0], 0.25, 4, 16));
+      } else {
+        pieces.push(ell(2.45, 1.0, 1.75, FACE.muzzle, [0, 1.2, 1.65], 0, 8, 20));
+        pieces.push(tube({ rings: 14, segments: 5, path: (t) => {
+          const x = -1.75 + 3.5 * t, e = (x / 1.75) ** 2;
+          return { x, y: 1.55 + 0.28 * e, z: 3.32 - 0.75 * e };
+        }, radius: () => 0.085, colorFn: () => FACE.mouth }));
       }
-      const smooth = (pieces) => {
-        const geo = merge(...pieces);
-        geo.smooth = true;
-        return geo;
-      };
-      jewels = { beads: smooth(beads), stones: merge(...stones), shoulderBeads: smooth(shoulderBeads), shoulderStone: turnedX(hexStone(0.03 * h, "#e0559a"), -Math.PI / 2) };
-      jewelsCache.set(key, jewels);
+      pieces.push(ell(0.58, 0.58, 1.1, SKIN, [0, 3.75, 3.15], 0.32, 6, 14));
+      for (const s of [-1, 1]) {
+        pieces.push(ell(0.32, 0.75, 0.55, SKIN, [s * 2.95, 3.6, -0.3], 0, 6, 10));
+        if (shut) {
+          pieces.push(ell(EYE.r * 1.03, EYE.r * 1.03, EYE.r * 1.03, SKIN, [s * EYE.x, EYE.y, EYE.z], 0, 8, 16));
+          pieces.push(ell(EYE.r * 0.9, 0.08, 0.12, FACE.lash, [s * EYE.x, EYE.y - 0.1, EYE.z + EYE.r * 0.97], 0.25, 3, 12));
+        } else {
+          const glow = spin({ profile: [[0, -EYE.r], [0.5, -EYE.r * 0.87], [0.87, -EYE.r * 0.5], [1, 0], [0.87, EYE.r * 0.5], [0.5, EYE.r * 0.87], [0, EYE.r]], segments: 16, color: FACE.eye, emissive: 1, sx: EYE.r, sz: EYE.r });
+          pieces.push(moved(glow, s * EYE.x, EYE.y, EYE.z));
+        }
+        for (let i = 0; i < HAIR_M.length - 1; i++) {
+          const [z0, y0] = HAIR_M[i], [z1, y1] = HAIR_M[i + 1];
+          pieces.push(tube({ rings: 4, segments: 5, path: (t) => {
+            const z = z0 + (z1 - z0) * t;
+            return { x: s * (2.98 * Math.sqrt(Math.max(0, 1 - (z / 2.68) ** 2)) + 0.06), y: y0 + (y1 - y0) * t, z };
+          }, radius: () => 0.11, colorFn: () => HAIR }));
+        }
+      }
+      geo = BL.heroBody.scaled(merge(...pieces), u);
+      geo.smooth = true;
+      headCache.set(key, geo);
     }
-    return jewels;
+    return geo;
   };
-  const PANTS = { blue: "#3f78d1", dark: "#2b5aa6", fray: "#9cbcf0", band: "#24467f" };
-  const tear = (x, y, z) => ((Math.imul(x + 11, 73856093) ^ Math.imul(y + 7, 19349663) ^ Math.imul(z + 5, 83492791)) >>> 0) % 7;
-  const pantsLeg = (k, side) => {
-    const v = makeVox(), blue = k.color(PANTS.blue), fray = k.color(PANTS.fray), skin = k.P.skin;
-    v.fill(0, 3, 0, 1, 0, 5, k.skinJ);
-    v.set(side < 0 ? 3 : 0, 0, 6, skin);
-    v.set(side < 0 ? 1 : 2, 0, 6, skin);
-    for (let x = 0; x <= 3; x++) for (let z = 0; z <= 3; z++) {
-      const hem = tear(x, side, z) < 4 ? 2 : 3;
-      for (let y = 2; y <= 4; y++) v.set(x, y, z, y < hem ? skin : y === hem && tear(x, y, z + side) < 4 ? fray : blue);
+  const DENIM = { blue: "#3f78d1", dark: "#2b5aa6", fray: "#9cbcf0", band: "#24467f" };
+  const SHORTS = { belt: 2.35, band: 0.45, hem: -2.75, fray: 0.3 };
+  const skinTone = (c, skin) => {
+    const k = c.map((v, i) => v / Math.max(1, skin[i]));
+    return Math.max(...k) - Math.min(...k) < 0.08 ? (k[0] + k[1] + k[2]) / 3 : 0;
+  };
+  const centre = (g, f) => {
+    const c = [0, 0, 0];
+    for (const i of f.i) for (let a = 0; a < 3; a++) c[a] += g.verts[3 * i + a] / f.i.length;
+    return c;
+  };
+  const paint = (g, skin, u, pick) => {
+    for (const f of g.faces) {
+      const tone = skinTone(f.color, skin), [x, y, z] = centre(g, f).map((v) => v / u);
+      const want = pick(x, y, z);
+      f.color = want ? hexToRgb(want).map((v) => Math.min(255, Math.round(v * (tone || 1)))) : tone ? f.color : skin;
     }
-    v.set(side > 0 ? 1 : 2, 4, 3, skin);
-    v.set(side > 0 ? 3 : 0, 3, 1, skin);
-    return v;
+  };
+  const near = (g, u, test) => {
+    let best = -Infinity;
+    for (let i = 0; i < g.verts.length; i += 3) {
+      const x = g.verts[i] / u, y = g.verts[i + 1] / u, z = g.verts[i + 2] / u;
+      const v = test(x, y, z);
+      if (v > best) best = v;
+    }
+    return best;
+  };
+  const NECK_Z = -0.35;
+  const jewels = (torso, u) => {
+    const beads = [], stones = [], r = 0.42, step = 2.2 * r, gold = "#ffe066";
+    const front = (x, y) => near(torso, u, (vx, vy, vz) => Math.abs(vx - x) < 1.1 && Math.abs(vy - y) < 0.9 ? vz : -Infinity);
+    const loop = (low, high, X, Z, gems, pendant, tint = () => gold) => {
+      const a0 = 0.75, ring = (a) => [X * Math.cos(a), high, NECK_Z + Z * Math.sin(a)];
+      const [sx, , sz] = ring(a0), path = [];
+      for (let i = 0; i <= 20; i++) {
+        const s = i / 20, x = sx * s, y = low + (high - low) * s ** 0.85, z = s < 1 ? front(x, y) + 0.75 * r : sz;
+        path.push([x, y, Math.max(z, sz * s)]);
+      }
+      for (let i = 1; i < 30; i++) path.push(ring(a0 - (Math.PI + 2 * a0) * i / 30));
+      for (let i = 20; i >= 0; i--) path.push([-path[i][0], path[i][1], path[i][2]]);
+      const lengths = [0];
+      for (let i = 1; i < path.length; i++) lengths.push(lengths[i - 1] + Math.hypot(...path[i].map((v, j) => v - path[i - 1][j])));
+      const total = Math.round(lengths[lengths.length - 1] / step), each = lengths[lengths.length - 1] / total;
+      for (let k = 0, i = 1; k < total; k++) {
+        const d = k * each;
+        while (lengths[i] < d) i++;
+        const f = (d - lengths[i - 1]) / (lengths[i] - lengths[i - 1]), [x, y, z] = path[i - 1].map((v, j) => v + (path[i][j] - v) * f);
+        const gem = gems[Math.min(k, total - k)];
+        if (k === 0 && pendant) stones.push(moved(hexStone(0.8, pendant), x, y - 0.55, z + 0.1));
+        else if (gem) stones.push(moved(hexStone(gem[1], gem[0]), x, y, z - 0.5 * r));
+        else beads.push(moved(bead(r, tint(Math.min(k, total - k))), x, y, z));
+      }
+    };
+    loop(5.6, 9.45, 2.55, 2.4, { 2: ["#2f62d6", 0.48], 4: ["#2e9a5a", 0.38] }, null);
+    loop(4.7, 9.65, 2.95, 2.75, { 3: ["#e0559a", 0.45] }, "#6a3fc0");
+    loop(3.7, 9.85, 3.35, 3.1, { 3: ["#8b3fe0", 0.5], 6: ["#b06cff", 0.45], 9: ["#8b3fe0", 0.5], 12: ["#b06cff", 0.42] }, "#9b4dff", (n) => n % 2 ? "#7b3fc4" : gold);
+    const smooth = (geo) => { geo.smooth = true; return geo; };
+    return [smooth(BL.heroBody.scaled(merge(...beads), u)), BL.heroBody.scaled(merge(...stones), u)];
+  };
+  const weld = (g) => {
+    const at = new Map(), verts = [], remap = [];
+    for (let i = 0; i < g.verts.length; i += 3) {
+      const key = `${g.verts[i].toFixed(4)},${g.verts[i + 1].toFixed(4)},${g.verts[i + 2].toFixed(4)}`;
+      let n = at.get(key);
+      if (n === undefined) { n = verts.length / 3; at.set(key, n); verts.push(g.verts[i], g.verts[i + 1], g.verts[i + 2]); }
+      remap.push(n);
+    }
+    g.verts = verts;
+    for (const f of g.faces) f.i = f.i.map((i) => remap[i]);
+    g.smooth = true;
+    return g;
+  };
+  const tear = (n, salt) => ((Math.imul(n + 11, 73856093) ^ Math.imul(salt + 7, 19349663)) >>> 0) % 997;
+  const rip = (g, skin, u) => {
+    const H = SHORTS.hem, foot = g.foot;
+    g.faces.forEach((f, n) => {
+      if (n >= foot) return;
+      const [, y] = centre(g, f).map((v) => v / u), t = tear(n, 3), cut = H - (t % 4) * 0.28, tone = skinTone(f.color, skin) || 1;
+      const want = y > cut + 0.55 && t % 9 === 0 ? null : y > cut ? (t % 3 ? DENIM.blue : DENIM.dark) : y > cut - 0.22 ? DENIM.fray : null;
+      f.color = want ? hexToRgb(want).map((v) => Math.min(255, Math.round(v * tone))) : skin.map((v) => Math.round(v * tone));
+    });
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (let i = 0; i < g.verts.length; i += 3) if (Math.abs(g.verts[i + 1] / u - H) < 0.45) {
+      x0 = Math.min(x0, g.verts[i]); x1 = Math.max(x1, g.verts[i]); z0 = Math.min(z0, g.verts[i + 2]); z1 = Math.max(z1, g.verts[i + 2]);
+    }
+    const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, rx = (x1 - x0) / 2, rz = (z1 - z0) / 2, N = 11, before = g.faces.length;
+    const at = (a, y, out) => [cx + Math.cos(a) * rx * out, y * u, cz + Math.sin(a) * rz * out];
+    for (let i = 0; i < N; i++) {
+      const a = i / N * Math.PI * 2, da = Math.PI * 2 / N, t = tear(i, 17), len = 0.5 + (t % 5) * 0.19, lean = ((t >> 3) % 3 - 1) * 0.45 * da;
+      BL.heroBody.both(g, [at(a - 0.55 * da, H + 0.12, 1.04), at(a + lean, H - len, 1.1), at(a + 0.55 * da, H + 0.12, 1.04)], t % 2 ? DENIM.blue : DENIM.dark, DENIM.fray);
+    }
+    const shards = g.faces.splice(before);
+    g.faces.splice(foot, 0, ...shards);
+    g.foot += shards.length;
+    g.toes += shards.length;
+  };
+  const BELLY = { mid: 3.6, half: 2.9, push: 0.62 };
+  const buildBody = (k) => {
+    const body = BL.bodyFrameV2.build(k), u = k.u, skin = hexToRgb(k.traits.skin);
+    const t = body.torso, v = t.verts;
+    const deep = near(t, u, (x, y, z) => z);
+    for (let i = 0; i < v.length; i += 3) {
+      const y = v[i + 1] / u, z = v[i + 2] / u, d = (y - BELLY.mid) / BELLY.half;
+      if (z > 0 && Math.abs(d) < 1) {
+        const bump = Math.cos(d * Math.PI / 2) ** 2;
+        v[i + 2] += BELLY.push * bump * deep * (z / deep) ** 1.5 * u;
+        v[i] *= 1 + 0.08 * bump;
+      }
+    }
+    const gold = String(hexToRgb("#ef9f24")), drop = (f) => { f.i = [f.i[0], f.i[2], f.i[0]]; };
+    t.faces.forEach((f, i) => {
+      if (i < t.fringe ? !skinTone(f.color, skin) : i < t.belt) drop(f);
+      else if (i >= t.belt && i < t.flap && String(f.color) !== gold) f.color = hexToRgb(DENIM.band);
+      else if (i >= t.flap) f.color = hexToRgb(i % 2 ? DENIM.dark : DENIM.blue);
+    });
+    paint({ verts: v, faces: t.faces.slice(0, t.fringe) }, skin, u, (x, y) => y < SHORTS.belt - SHORTS.band ? DENIM.blue : y < SHORTS.belt ? DENIM.band : null);
+    for (const g of [body.leg, body.legL]) rip(g, skin, u);
+    for (const g of new Set([body.arm, body.armL, body.forearm, body.forearmL].filter(Boolean))) weld(paint(g, skin, u, () => null) || g);
+    const [beads, stones] = jewels(t, u);
+    addChild(k.parts.torso, createNode({ geometry: beads }), createNode({ geometry: stones }));
+    addChild(k.parts.armL, createNode({ geometry: tattoo(body.armL || body.arm, u) }));
+    body.portrait = body.headOpen = headGeometry(u, false);
+    body.headClosed = headGeometry(u, true);
+    return body;
   };
   BL.characters.add({
     handle: "HomerHodl",
     joined: 1791072000,
     lastCommit: 1791072000,
-    look: { portrait: { min: [-1, -3, 0], max: [7, 7, 8] }, bald: true, noBrow: true, noPupils: true, face: "none", hatY: 10, skin: "#f2b630", hair: "#3a2614", fur: "#3f78d1" },
+    look: { frame: 2, build: "normal", height: 1.14, bald: true, hairless: true, noBrow: true, face: "none", skin: SKIN, hair: HAIR, fur: DENIM.blue },
     voice: {
       poke: "D'oh!",
       idle: ["Mmm... bananas.", "Woohoo! Number go up!", "Mmm... sats.", "Why you little... fee spike!", "D'oh! Sold the bottom.", "Duff and HODL, the Ooga way."]
     },
     dress: {
-      torso(k, v) {
-        const blue = k.color(PANTS.blue), dark = k.color(PANTS.dark), fray = k.color(PANTS.fray);
-        v.fill(1, 7, 4, 7, 1, 1, k.skinJ);
-        v.fill(1, 7, 4, 7, 4, 4, k.skinJ);
-        v.fill(0, 8, 0, 2, 0, 5, (x, y, z) => tear(x, y, z) === 0 ? dark : blue);
-        v.fill(1, 7, 3, 3, 1, 4, k.color(PANTS.band));
-        for (const [x, y, z] of [[2, 1, 5], [3, 1, 5], [6, 0, 5], [5, 1, 0], [0, 1, 2], [8, 2, 3]]) v.set(x, y, z, k.P.skin);
-        k.loin = [blue, fray];
-      },
+      model: buildBody,
       gear(k) {
-        const b = k.traits.belly, jewels = jewelsGeometry(k.h, b), u = k.u;
-        const body = createNode({ scale: { x: 1 / b, y: 1, z: 1 / b } });
-        addChild(body, createNode({ geometry: jewels.beads }), createNode({ geometry: jewels.stones }));
-        addChild(k.parts.torso, body);
-        for (const arm of [k.parts.armL, k.parts.armR]) addChild(arm, createNode({ geometry: jewels.shoulderBeads }), createNode({ geometry: jewels.shoulderStone }));
-        k.parts.legL.geometry = k.vg(pantsLeg(k, 1), { x: -2 * u, y: -5 * u, z: -2.5 * u });
-        k.parts.legR.geometry = k.vg(pantsLeg(k, -1), { x: -2 * u, y: -5 * u, z: -2.5 * u });
-        const tattoo = createNode({ geometry: tattooGeometry(u) });
-        tattoo.forearm = 0;
-        addChild(k.parts.armL, tattoo);
         k.parts.gunBody.geometry = makeupGunGeometry(k.h);
         for (const round of k.parts.gunBananas) removeChild(k.parts.gun, round);
         k.parts.gunBananas.length = 0;
       },
       club: (k) => ({ default: stickGeometry(k.h, "#232327"), rest: { x: 0, z: 0 } }),
       hatNodes(k) {
-        const h = k.h;
-        addChild(k.parts.head, createNode({ scale: { x: h, y: h, z: h }, geometry: crownGeometry() }));
-        addChild(k.parts.head, createNode({ scale: { x: h, y: h, z: h }, geometry: crownGemsGeometry() }));
-      },
-      headgear(k) {
-        addChild(k.parts.head, createNode({ scale: { x: k.h, y: k.h, z: k.h }, geometry: hairGeometry() }));
-      },
-      crown(k, v) {
-        v.fill(0, 6, 6, 6, 0, 5, k.skinJ);
-        v.fill(1, 5, 7, 7, 1, 4, k.skinJ);
-      },
-      eyes(k, v) {
-        const eye = k.color("#fff6c8");
-        k.headEmissive = { [eye]: 1 };
-        for (const x0 of [0, 4]) for (let dx = 0; dx <= 2; dx++) for (let y = 2; y <= 4; y++) {
-          v.set(x0 + dx, y, 5, eye);
-          k.eyeCells.push([x0 + dx, y]);
-        }
-        return true;
-      },
-      mark(k, v) {
-        const P = k.P, muzzle = k.color("#dba236"), dark = k.color("#3a0d0a"), tongue = k.color("#d4505c");
-        const cut = (x0, x1, y, z) => { for (let x = x0; x <= x1; x++) v.del(x, y, z); };
-        cut(1, 5, 1, 6);
-        v.fill(1, 5, -3, 0, 5, 7, muzzle);
-        v.fill(0, 0, -1, 0, 5, 6, muzzle);
-        v.fill(6, 6, -1, 0, 5, 6, muzzle);
-        for (const x of [1, 5]) for (const z of [6, 7]) v.del(x, -3, z);
-        cut(1, 5, -1, 7);
-        cut(2, 4, -2, 7);
-        v.fill(2, 4, -1, -1, 6, 6, P.white);
-        v.set(1, -1, 6, dark);
-        v.set(5, -1, 6, dark);
-        v.fill(2, 4, -2, -2, 6, 6, tongue);
-        v.fill(3, 3, 2, 2, 6, 7, P.nose);
+        const s = k.h * CROWN_FIT.scale, y = CROWN_FIT.foot * k.u - CROWN.foot * s;
+        addChild(k.parts.head, createNode({ position: { x: 0, y, z: 0 }, scale: { x: s, y: s, z: s }, geometry: crownGeometry() }));
+        addChild(k.parts.head, createNode({ position: { x: 0, y, z: 0 }, scale: { x: s, y: s, z: s }, geometry: crownGemsGeometry() }));
       }
     }
   });
